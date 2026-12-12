@@ -453,9 +453,47 @@ grub_cmd_initrd (grub_command_t cmd __attribute__ ((unused)),
      the last page.
      Linux 2.2.xx has a bug in the memory range check, which is
      worse than that of Linux 2.3.xx, so avoid the last 64kb.  */
+  if (addr_max < 0x10000)
+    return grub_error (GRUB_ERR_OUT_OF_RANGE,
+		       N_("initrd address limit is too low"));
   addr_max -= 0x10000;
 
-  addr_min = GRUB_LINUX_BZIMAGE_ADDR + grub_linux16_prot_size;
+  if (grub_add (GRUB_LINUX_BZIMAGE_ADDR, grub_linux16_prot_size, &addr_min))
+    return grub_error (GRUB_ERR_OUT_OF_RANGE,
+		       N_("kernel image extends beyond addressable memory"));
+
+  if (grub_le_to_cpu16 (lh->version) >= 0x020a)
+    {
+      grub_uint64_t runtime_start = grub_le_to_cpu64 (lh->pref_address);
+      grub_uint64_t runtime_end;
+
+      /* Reserve the kernel's initialization window as well as its image. */
+      if (lh->relocatable)
+	{
+	  grub_uint32_t alignment = grub_le_to_cpu32 (lh->kernel_alignment);
+	  grub_addr_t load_address = ((lh->loadflags & GRUB_LINUX_FLAG_BIG_KERNEL)
+				      ? GRUB_LINUX_BZIMAGE_ADDR : GRUB_LINUX_ZIMAGE_ADDR);
+
+	  if (runtime_start < load_address)
+	    runtime_start = load_address;
+
+	  if (alignment == 0 || (alignment & (alignment - 1)) != 0)
+	    return grub_error (GRUB_ERR_BAD_OS, N_("invalid kernel alignment"));
+
+	  if (grub_add (runtime_start, ALIGN_UP_OVERHEAD (runtime_start, alignment),
+			&runtime_start))
+	    return grub_error (GRUB_ERR_OUT_OF_RANGE,
+			       N_("kernel runtime address overflows"));
+	}
+
+      if (grub_add (runtime_start, grub_le_to_cpu32 (lh->init_size), &runtime_end)
+	  || runtime_end > addr_max)
+	return grub_error (GRUB_ERR_OUT_OF_RANGE,
+			   N_("kernel initialization area exceeds initrd address limit"));
+
+      if (addr_min < runtime_end)
+	addr_min = runtime_end;
+    }
 
   if (grub_initrd_init (argc, argv, &initrd_ctx))
     goto fail;
@@ -467,9 +505,15 @@ grub_cmd_initrd (grub_command_t cmd __attribute__ ((unused)),
     err = grub_relocator_alloc_chunk_align_safe (relocator, &ch, addr_min, addr_max, size,
 						 0x1000, GRUB_RELOCATOR_PREFERENCE_HIGH, 0);
     if (err)
-      return err;
+      {
+	grub_initrd_close (&initrd_ctx);
+	return err;
+      }
     initrd_chunk = get_virtual_current_address (ch);
     initrd_addr = get_physical_target_address (ch);
+    grub_dprintf ("linux", "initrd at 0x%" PRIxGRUB_ADDR ", size 0x%" PRIxGRUB_SIZE
+		  ", placement range 0x%" PRIxGRUB_ADDR "..0x%" PRIxGRUB_ADDR "\n",
+		  initrd_addr, size, addr_min, addr_max);
   }
 
   if (grub_initrd_load (&initrd_ctx, initrd_chunk))
