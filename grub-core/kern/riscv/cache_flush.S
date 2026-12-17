@@ -40,5 +40,8 @@ FUNCTION(grub_arch_clean_dcache_range)
  * a2 - line size
  */
 FUNCTION(grub_arch_invalidate_icache_range)
+	.option push
+	.option arch, +zifencei
 	fence.i
+	.option pop
 	ret
